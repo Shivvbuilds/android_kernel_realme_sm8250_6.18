@@ -390,7 +390,7 @@
 };
 
 &i2c13 {
-	clock-frequency = <400000>;
+	/* Match stock 4.19 & kernel-6.18 100 kHz default; avoid 63B burst issues at 400 kHz. */
 	status = "okay";
 
 	/* FT3658U; edt-ft5x06 reads the same point registers. */
@@ -583,6 +583,7 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+		input-enable;
 	};
 
 	ts_reset_active: ts-reset-active-state {

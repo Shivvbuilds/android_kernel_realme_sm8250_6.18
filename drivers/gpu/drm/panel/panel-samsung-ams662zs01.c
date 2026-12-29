@@ -28,6 +28,8 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
+extern void spartan_ft3658u_panel_notify(bool on);
+
 struct samsung_ams662zs01 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -403,6 +405,7 @@ static int samsung_ams662zs01_prepare(struct drm_panel *panel)
 
 	mutex_unlock(&ctx->lock);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_ON);
+	spartan_ft3658u_panel_notify(true);
 	return 0;
 }
 
@@ -412,6 +415,7 @@ static int samsung_ams662zs01_unprepare(struct drm_panel *panel)
 	struct device *dev = &ctx->dsi->dev;
 	int ret;
 
+	spartan_ft3658u_panel_notify(false);
 	oplus_display_set_power_status(OPLUS_DISPLAY_POWER_OFF);
 
 	mutex_lock(&ctx->lock);
