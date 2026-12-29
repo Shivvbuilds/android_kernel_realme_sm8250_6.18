@@ -165,6 +165,9 @@ int slab_unmergeable(struct kmem_cache *s)
 		return 1;
 #endif
 
+	if (s->cpu_sheaves)
+		return 1;
+
 	/*
 	 * We may have set a slab to be unmergeable during bootstrap.
 	 */
@@ -179,7 +182,6 @@ static struct kmem_cache *find_mergeable(unsigned int size, slab_flags_t flags,
 {
 	struct kmem_cache *s;
 	unsigned int align;
-	unsigned int want_cap;
 
 	if (slab_nomerge)
 		return NULL;
@@ -198,17 +200,12 @@ static struct kmem_cache *find_mergeable(unsigned int size, slab_flags_t flags,
 	if (flags & SLAB_NEVER_MERGE)
 		return NULL;
 
-	want_cap = slub_default_sheaf_capacity(size, flags);
-
 	size = ALIGN(size, sizeof(void *));
 	align = calculate_alignment(flags, args->align, size);
 	size = ALIGN(size, align);
 
 	list_for_each_entry_reverse(s, &slab_caches, list) {
 		if (slab_unmergeable(s))
-			continue;
-
-		if (s->sheaf_capacity != want_cap)
 			continue;
 
 		if (size > s->size)
@@ -341,10 +338,6 @@ struct kmem_cache *__kmem_cache_create_args(const char *name,
 #else
 	flags &= ~SLAB_DEBUG_FLAGS;
 #endif
-
-	/* Explicit sheaf users require an isolated, unmergeable cache. */
-	if (args->sheaf_capacity)
-		flags |= SLAB_NO_MERGE;
 
 	mutex_lock(&slab_mutex);
 
