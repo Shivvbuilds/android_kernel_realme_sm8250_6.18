@@ -9,6 +9,11 @@
 static inline void iomap_iter_reset_iomap(struct iomap_iter *iter)
 {
 	iter->status = 0;
+}
+
+/* The caller discards the iterator when the iteration is done. */
+static inline void iomap_iter_clear_maps(struct iomap_iter *iter)
+{
 	memset(&iter->iomap, 0, sizeof(iter->iomap));
 	memset(&iter->srcmap, 0, sizeof(iter->srcmap));
 }
@@ -103,6 +108,8 @@ int iomap_iter(struct iomap_iter *iter, const struct iomap_ops *ops)
 	iomap_iter_reset_iomap(iter);
 	if (ret <= 0)
 		return ret;
+
+	iomap_iter_clear_maps(iter);
 
 begin:
 	ret = ops->iomap_begin(iter->inode, iter->pos, iter->len, iter->flags,
