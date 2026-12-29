@@ -667,8 +667,29 @@ static int ovl_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	}
 
 	if (!strcmp(param->key, "override_creds") &&
-	    param->type == fs_value_is_string)
-		return 0;
+	    param->type == fs_value_is_string) {
+		const struct cred *cred = NULL;
+
+		if (!strcmp(param->string, "off")) {
+			config->override_creds = false;
+			swap(cred, ofs->creator_cred);
+			put_cred(cred);
+			return 0;
+		}
+		if (!strcmp(param->string, "on")) {
+			config->override_creds = true;
+			if (!current_in_userns(fc->user_ns))
+				return -EINVAL;
+			cred = prepare_creds();
+			if (!cred)
+				return -ENOMEM;
+			swap(cred, ofs->creator_cred);
+			put_cred(cred);
+			return 0;
+		}
+		return invalfc(fc, "invalid override_creds value '%s'",
+			       param->string);
+	}
 
 	opt = fs_parse(fc, ovl_parameter_spec, param, &result);
 	if (opt < 0)
@@ -725,6 +746,7 @@ static int ovl_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		const struct cred *cred = NULL;
 
 		if (result.negated) {
+			config->override_creds = false;
 			swap(cred, ofs->creator_cred);
 			put_cred(cred);
 			break;
@@ -736,10 +758,12 @@ static int ovl_parse_param(struct fs_context *fc, struct fs_parameter *param)
 		}
 
 		cred = prepare_creds();
-		if (cred)
+		if (cred) {
+			config->override_creds = true;
 			swap(cred, ofs->creator_cred);
-		else
+		} else {
 			err = -ENOMEM;
+		}
 
 		put_cred(cred);
 		break;
@@ -857,6 +881,7 @@ int ovl_init_fs_context(struct fs_context *fc)
 	ofs->config.xino		= ovl_xino_def();
 	ofs->config.metacopy		= ovl_metacopy_def;
 	ofs->config.fsync_mode		= ovl_fsync_mode_def();
+	ofs->config.override_creds	= m0_ovl_override_creds;
 
 	fc->s_fs_info		= ofs;
 	fc->fs_private		= ctx;
@@ -1165,5 +1190,7 @@ int ovl_show_options(struct seq_file *m, struct dentry *dentry)
 	if (ofs->config.verity_mode != ovl_verity_mode_def())
 		seq_printf(m, ",verity=%s",
 			   ovl_verity_mode(&ofs->config));
+	if (!ofs->config.override_creds)
+		seq_puts(m, ",override_creds=off");
 	return 0;
 }
