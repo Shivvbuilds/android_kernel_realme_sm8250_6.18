@@ -4375,7 +4375,9 @@ int msm_vidc_comm_cmd(void *instance, union msm_v4l2_cmd *cmd)
 		if (rc) {
 			s_vpr_e(inst->sid,
 				"Failed pending_eos_buffers sending\n");
+			mutex_lock(&inst->eosbufs.lock);
 			list_del(&binfo->list);
+			mutex_unlock(&inst->eosbufs.lock);
 			kfree(binfo);
 			break;
 		}
