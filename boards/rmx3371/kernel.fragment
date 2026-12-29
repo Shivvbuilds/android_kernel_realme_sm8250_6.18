@@ -55,3 +55,15 @@ CONFIG_MEMCG_V1=y
 
 # The ROM's libvintf aborts system_server on "android17" in the release name.
 CONFIG_LOCALVERSION="-sm8250"
+
+# ColorOS frozen-app monitor
+CONFIG_OPLUS_FEATURE_HANS=y
+
+# Trim GKI debug/hardening overhead (SM8250 has no MTE for KASAN_HW_TAGS)
+# CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set
+# CONFIG_UBSAN is not set
+# CONFIG_SLUB_DEBUG is not set
+# CONFIG_PAGE_OWNER is not set
+# CONFIG_KASAN is not set
+# CONFIG_KFENCE is not set
+# CONFIG_DAMON is not set
