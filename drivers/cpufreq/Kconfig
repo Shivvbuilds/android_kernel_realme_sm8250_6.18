@@ -382,6 +382,16 @@ config ACPI_CPPC_CPUFREQ_FIE
 
 	  If in doubt, say N.
 
+config MSM_PERFORMANCE_UI_BOOST
+	bool "Proportional SM8250 UI boost bridge (msm_performance / cpu_boost)"
+	depends on CPU_FREQ && INPUT && SYSCTL
+	help
+	  Bridges /sys/module/msm_performance/parameters/cpu_{min,max}_freq,
+	  /sys/devices/system/cpu/cpu_boost/input_boost_freq, and
+	  /proc/sys/kernel/slide_boost_enabled to freq_qos constraints with
+	  demand-proportional defaults that leave the prime core unboosted on
+	  routine taps and scrolls.
+
 endif
 
 endmenu

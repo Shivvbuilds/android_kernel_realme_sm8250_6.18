@@ -75,3 +75,6 @@ CONFIG_QCOM_ICC_BWMON=y
 
 # BORE 7.0.6 Burst-Oriented Response Enhancer for EEVDF
 CONFIG_SCHED_BORE=y
+
+# Demand-proportional UI boost bridge for ColorOS URCC / QTI PowerHAL
+CONFIG_MSM_PERFORMANCE_UI_BOOST=y
