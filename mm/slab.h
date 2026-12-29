@@ -482,6 +482,25 @@ void flush_rcu_sheaves_on_cache(struct kmem_cache *s);
 
 #define SLAB_FLAGS_PERMITTED (SLAB_CORE_FLAGS | SLAB_DEBUG_FLAGS)
 
+/*
+ * Default per-CPU sheaf capacity for automatically enabled caches.
+ * Return 0 when sheaves are not applicable.
+ */
+static inline unsigned int slub_default_sheaf_capacity(unsigned int object_size,
+		slab_flags_t flags)
+{
+	if (IS_ENABLED(CONFIG_SLUB_TINY) ||
+	    (flags & (SLAB_DEBUG_FLAGS | SLAB_CACHE_DMA | SLAB_CACHE_DMA32)))
+		return 0;
+
+	if (object_size <= 512)
+		return 32;
+	if (object_size <= 2048)
+		return 16;
+
+	return 0;
+}
+
 bool __kmem_cache_empty(struct kmem_cache *);
 int __kmem_cache_shutdown(struct kmem_cache *);
 void __kmem_cache_release(struct kmem_cache *);

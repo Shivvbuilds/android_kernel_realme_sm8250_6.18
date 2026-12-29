@@ -508,6 +508,14 @@ static inline struct node_barn *get_barn(struct kmem_cache *s)
 static nodemask_t slab_nodes;
 
 /*
+ * Dedicated sheaf metadata caches prevent recursion when a kmalloc cache
+ * allocates its own sheaves.
+ */
+static struct kmem_cache *sheaf_cache_32 __ro_after_init;
+static struct kmem_cache *sheaf_cache_16 __ro_after_init;
+static bool slub_auto_sheaves_ready __ro_after_init;
+
+/*
  * Workqueue used for flush_cpu_slab().
  */
 static struct workqueue_struct *flushwq;
@@ -2657,7 +2665,16 @@ static void *setup_object(struct kmem_cache *s, void *object)
 
 static struct slab_sheaf *alloc_empty_sheaf(struct kmem_cache *s, gfp_t gfp)
 {
-	struct slab_sheaf *sheaf = kzalloc(struct_size(sheaf, objects,
+	struct slab_sheaf *sheaf;
+
+	/* Never charge shared global sheaf metadata to caller's obj_cgroup. */
+	gfp = (gfp & GFP_RECLAIM_MASK) | __GFP_NOWARN;
+	if (s->sheaf_capacity == 32 && sheaf_cache_32)
+		sheaf = kmem_cache_zalloc(sheaf_cache_32, gfp);
+	else if (s->sheaf_capacity == 16 && sheaf_cache_16)
+		sheaf = kmem_cache_zalloc(sheaf_cache_16, gfp);
+	else
+		sheaf = kzalloc(struct_size(sheaf, objects,
 					s->sheaf_capacity), gfp);
 
 	if (unlikely(!sheaf))
@@ -2672,7 +2689,12 @@ static struct slab_sheaf *alloc_empty_sheaf(struct kmem_cache *s, gfp_t gfp)
 
 static void free_empty_sheaf(struct kmem_cache *s, struct slab_sheaf *sheaf)
 {
-	kfree(sheaf);
+	if (s->sheaf_capacity == 32 && sheaf_cache_32)
+		kmem_cache_free(sheaf_cache_32, sheaf);
+	else if (s->sheaf_capacity == 16 && sheaf_cache_16)
+		kmem_cache_free(sheaf_cache_16, sheaf);
+	else
+		kfree(sheaf);
 
 	stat(s, SHEAF_FREE);
 }
@@ -8629,6 +8651,99 @@ static struct kmem_cache * __init bootstrap(struct kmem_cache *static_cache)
 	return s;
 }
 
+static void __init init_kmalloc_sheaves(void)
+{
+	int type, i, node;
+	unsigned int enabled = 0;
+
+	sheaf_cache_32 = kmem_cache_create("slab_sheaf_32",
+			struct_size_t(struct slab_sheaf, objects, 32), 0,
+			SLAB_NO_MERGE | SLAB_PANIC | SLAB_NOLEAKTRACE, NULL);
+	sheaf_cache_16 = kmem_cache_create("slab_sheaf_16",
+			struct_size_t(struct slab_sheaf, objects, 16), 0,
+			SLAB_NO_MERGE | SLAB_PANIC | SLAB_NOLEAKTRACE, NULL);
+
+	for (type = 0; type < NR_KMALLOC_TYPES; type++) {
+		if (type != KMALLOC_NORMAL && type != KMALLOC_RECLAIM &&
+		    type != KMALLOC_CGROUP)
+			continue;
+
+		for (i = 0; i <= KMALLOC_SHIFT_HIGH; i++) {
+			struct kmem_cache *s = kmalloc_caches[type][i];
+			struct slub_percpu_sheaves __percpu *pcs = NULL;
+			unsigned int cap;
+			int cpu;
+
+			if (!s || s->cpu_sheaves)
+				continue;
+
+			cap = slub_default_sheaf_capacity(s->object_size, s->flags);
+			if (!cap)
+				continue;
+
+			for_each_node_mask(node, slab_nodes) {
+				struct kmem_cache_node *n = get_node(s, node);
+				struct node_barn *barn;
+
+				if (!n)
+					continue;
+
+				barn = kmalloc_node(sizeof(*barn), GFP_KERNEL, node);
+				if (!barn)
+					goto rollback;
+
+				barn_init(barn);
+				n->barn = barn;
+			}
+
+			pcs = alloc_percpu(struct slub_percpu_sheaves);
+			if (!pcs)
+				goto rollback;
+
+			s->sheaf_capacity = cap;
+
+			for_each_possible_cpu(cpu) {
+				struct slub_percpu_sheaves *p = per_cpu_ptr(pcs, cpu);
+
+				local_trylock_init(&p->lock);
+				p->main = alloc_empty_sheaf(s, GFP_KERNEL);
+				if (!p->main)
+					goto rollback;
+			}
+
+			s->cpu_sheaves = pcs;
+			enabled++;
+			continue;
+
+rollback:
+			if (pcs) {
+				for_each_possible_cpu(cpu) {
+					struct slub_percpu_sheaves *p = per_cpu_ptr(pcs, cpu);
+
+					if (p->main)
+						free_empty_sheaf(s, p->main);
+				}
+				free_percpu(pcs);
+			}
+			s->sheaf_capacity = 0;
+			for_each_node_mask(node, slab_nodes) {
+				struct kmem_cache_node *n = get_node(s, node);
+
+				if (n && n->barn) {
+					kfree(n->barn);
+					n->barn = NULL;
+				}
+			}
+		}
+	}
+
+	slub_auto_sheaves_ready = true;
+	pr_info("SLUB: sheaves everywhere: %u kmalloc caches enabled (sheaf32=%zuB sheaf16=%zuB) + auto <=2048B\n",
+		enabled,
+		offsetof(struct slab_sheaf, objects) + 32 * sizeof(void *),
+		offsetof(struct slab_sheaf, objects) + 16 * sizeof(void *));
+}
+
 void __init kmem_cache_init(void)
 {
 	static __initdata struct kmem_cache boot_kmem_cache,
@@ -8674,6 +8789,9 @@ void __init kmem_cache_init(void)
 
 	/* Setup random freelists for each cache */
 	init_freelist_randomization();
+
+	if (!IS_ENABLED(CONFIG_SLUB_TINY))
+		init_kmalloc_sheaves();
 
 	cpuhp_setup_state_nocalls(CPUHP_SLUB_DEAD, "slub:dead", NULL,
 				  slub_cpu_dead);
@@ -8744,7 +8862,12 @@ int do_kmem_cache_create(struct kmem_cache *s, const char *name,
 
 	set_cpu_partial(s);
 
-	if (args->sheaf_capacity && !IS_ENABLED(CONFIG_SLUB_TINY)
+	unsigned int sheaf_cap = args->sheaf_capacity;
+
+	if (!sheaf_cap && slub_auto_sheaves_ready)
+		sheaf_cap = slub_default_sheaf_capacity(s->object_size, s->flags);
+
+	if (sheaf_cap && !IS_ENABLED(CONFIG_SLUB_TINY)
 					&& !(s->flags & SLAB_DEBUG_FLAGS)) {
 		s->cpu_sheaves = alloc_percpu(struct slub_percpu_sheaves);
 		if (!s->cpu_sheaves) {
@@ -8752,7 +8875,7 @@ int do_kmem_cache_create(struct kmem_cache *s, const char *name,
 			goto out;
 		}
 		// TODO: increase capacity to grow slab_sheaf up to next kmalloc size?
-		s->sheaf_capacity = args->sheaf_capacity;
+		s->sheaf_capacity = sheaf_cap;
 	}
 
 #ifdef CONFIG_NUMA
