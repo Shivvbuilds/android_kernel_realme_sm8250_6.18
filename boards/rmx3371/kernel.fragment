@@ -67,3 +67,8 @@ CONFIG_OPLUS_FEATURE_HANS=y
 # CONFIG_KASAN is not set
 # CONFIG_KFENCE is not set
 # CONFIG_DAMON is not set
+
+# Smoothness & latency: 1000 Hz tick + hardware LLCC/DDR bandwidth monitor
+# CONFIG_HZ_250 is not set
+CONFIG_HZ_1000=y
+CONFIG_QCOM_ICC_BWMON=y
