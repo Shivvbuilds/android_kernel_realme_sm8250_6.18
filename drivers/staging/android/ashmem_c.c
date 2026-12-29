@@ -52,6 +52,7 @@ static int ashmem_open(struct inode *inode, struct file *file)
 	memcpy(asma->name, ASHMEM_NAME_PREFIX, ASHMEM_NAME_PREFIX_LEN);
 	asma->prot_mask = PROT_MASK;
 	file->private_data = asma;
+	file->f_mode |= FMODE_LSEEK;
 	return 0;
 }
 
@@ -239,11 +240,64 @@ static long ashmem_compat_ioctl(struct file *file, unsigned int cmd,
 }
 #endif
 
+static loff_t ashmem_llseek(struct file *file, loff_t offset, int whence)
+{
+	struct ashmem_area *asma = file->private_data;
+	struct file *vmfile;
+	loff_t ret;
+
+	mutex_lock(&asma->lock);
+	if (!asma->size) {
+		mutex_unlock(&asma->lock);
+		return -EINVAL;
+	}
+	if (!asma->file) {
+		mutex_unlock(&asma->lock);
+		return -EBADF;
+	}
+	vmfile = get_file(asma->file);
+	mutex_unlock(&asma->lock);
+
+	ret = vfs_llseek(vmfile, offset, whence);
+	if (ret >= 0) {
+		file->f_pos = vmfile->f_pos;
+		ret = file->f_pos;
+	}
+	fput(vmfile);
+	return ret;
+}
+
+static ssize_t ashmem_read_iter(struct kiocb *iocb, struct iov_iter *iter)
+{
+	struct ashmem_area *asma = iocb->ki_filp->private_data;
+	struct file *vmfile;
+	ssize_t ret;
+
+	mutex_lock(&asma->lock);
+	if (!asma->size) {
+		mutex_unlock(&asma->lock);
+		return 0;
+	}
+	if (!asma->file) {
+		mutex_unlock(&asma->lock);
+		return -EBADF;
+	}
+	vmfile = get_file(asma->file);
+	mutex_unlock(&asma->lock);
+
+	ret = vfs_iter_read(vmfile, iter, &iocb->ki_pos, 0);
+	vmfile->f_pos = iocb->ki_pos;
+	fput(vmfile);
+	return ret;
+}
+
 static const struct file_operations ashmem_fops = {
 	.owner = THIS_MODULE,
 	.open = ashmem_open,
 	.release = ashmem_release,
 	.mmap = ashmem_mmap,
+	.llseek = ashmem_llseek,
+	.read_iter = ashmem_read_iter,
 	.unlocked_ioctl = ashmem_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl = ashmem_compat_ioctl,
