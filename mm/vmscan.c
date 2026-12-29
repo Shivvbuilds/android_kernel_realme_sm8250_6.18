@@ -5570,6 +5570,12 @@ static ssize_t enabled_store(struct kobject *kobj, struct kobj_attribute *attr,
 	else if (kstrtouint(buf, 0, &caps))
 		return -EINVAL;
 
+	if (!caps) {
+		pr_info_once("mglru: ignoring userspace disable by %s[%d]\n",
+			     current->comm, current->pid);
+		return len;
+	}
+
 	for (i = 0; i < NR_LRU_GEN_CAPS; i++) {
 		bool enabled = caps & BIT(i);
 
