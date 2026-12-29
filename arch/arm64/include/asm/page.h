@@ -36,7 +36,20 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma,
 bool tag_clear_highpages(struct page *to, int numpages, bool clear_pages);
 #define __HAVE_ARCH_TAG_CLEAR_HIGHPAGES
 
-#define clear_user_page(page, vaddr, pg)	clear_page(page)
+/*
+ * op13 fork: clear_pages() —— Linux 7.0 folio_zero_user 连续页清零的 arm64 落地
+ * （opt/patches/0001-mm-folio-zero-user-clear-page-ranges.patch）。把一段连续区间一次交给
+ * 处理器，DC ZVA 的批量路径（mops）才有机会生效；clear_page() 本身仍是逐页清零。
+ */
+static inline void clear_pages(void *addr, unsigned int npages)
+{
+	unsigned int i;
+
+	for (i = 0; i < npages; i++)
+		clear_page((char *)addr + ((unsigned long)i << PAGE_SHIFT));
+}
+#define clear_pages clear_pages
+
 #define copy_user_page(to, from, vaddr, pg)	copy_page(to, from)
 
 typedef struct page *pgtable_t;
