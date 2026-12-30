@@ -9047,7 +9047,8 @@ static int rmx_task_ui_class(struct task_struct *p)
 	    !strncmp(comm, "Choreographer", 13) ||
 	    !strncmp(comm, "FramePolicy", 11) ||
 	    !strcmp(comm, "SchedAssist") ||
-	    !strcmp(comm, "BindCore"))
+	    !strcmp(comm, "BindCore") ||
+	    !strncmp(comm, "wmshell.", 8))
 		return 1;
 
 	/* Android boosts focused app main UI threads to nice <= -2. */

@@ -63,10 +63,16 @@ CONFIG_OPLUS_FEATURE_HANS=y
 # CONFIG_INIT_ON_ALLOC_DEFAULT_ON is not set
 # CONFIG_UBSAN is not set
 # CONFIG_SLUB_DEBUG is not set
+# CONFIG_MEM_ALLOC_PROFILING is not set
 # CONFIG_PAGE_OWNER is not set
 # CONFIG_KASAN is not set
 # CONFIG_KFENCE is not set
 # CONFIG_DAMON is not set
+
+# Prefer BBR TCP congestion control (already built in)
+# CONFIG_DEFAULT_CUBIC is not set
+CONFIG_DEFAULT_BBR=y
+CONFIG_DEFAULT_TCP_CONG="bbr"
 
 # Smoothness & latency: 1000 Hz tick + hardware LLCC/DDR bandwidth monitor
 # CONFIG_HZ_250 is not set
