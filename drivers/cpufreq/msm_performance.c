@@ -33,6 +33,7 @@
 #define MAX_INPUT_BOOST_MS	500U
 #define INPUT_REARM_MS		40U
 #define SLIDE_TIMEOUT_MS	1500U
+#define PERF_MIN_TIMEOUT_MS	1500U
 
 struct cluster_boost {
 	int leader_cpu;
@@ -40,15 +41,16 @@ struct cluster_boost {
 	struct freq_qos_request min_req;
 	struct freq_qos_request max_req;
 	unsigned int perf_min;
+	unsigned int perf_min_cap;
 	unsigned int perf_max;
 	unsigned int input_freq;
 	unsigned int slide_freq;
 };
 
 static struct cluster_boost clusters[MAX_CLUSTERS] = {
-	{ .leader_cpu = 0, .input_freq = 1171200, .slide_freq = 1248000 },
-	{ .leader_cpu = 4, .input_freq = 1286400, .slide_freq = 1478400 },
-	{ .leader_cpu = 7, .input_freq = 0,       .slide_freq = 0       },
+	{ .leader_cpu = 0, .perf_min_cap = 1344000, .input_freq = 1171200, .slide_freq = 1248000 },
+	{ .leader_cpu = 4, .perf_min_cap = 1766400, .input_freq = 1286400, .slide_freq = 1478400 },
+	{ .leader_cpu = 7, .perf_min_cap = 1632000, .input_freq = 0,       .slide_freq = 0       },
 };
 
 static DEFINE_MUTEX(boost_lock);
@@ -60,6 +62,7 @@ static unsigned long last_input_jiffies;
 static struct work_struct input_start_work;
 static struct delayed_work input_stop_work;
 static struct delayed_work slide_stop_work;
+static struct delayed_work perf_min_stop_work;
 static struct kobject *cpu_boost_kobj;
 static struct device *cpu_dev_root;
 static struct ctl_table_header *sysctl_hdr;
@@ -163,10 +166,22 @@ static int format_cpu_freq_pairs(char *buf, size_t size, int kind)
 	return len;
 }
 
+static void perf_min_stop_fn(struct work_struct *work)
+{
+	int i;
+
+	mutex_lock(&boost_lock);
+	for (i = 0; i < MAX_CLUSTERS; i++)
+		clusters[i].perf_min = 0;
+	apply_all_locked();
+	mutex_unlock(&boost_lock);
+}
+
 static int perf_min_set(const char *val, const struct kernel_param *kp)
 {
 	unsigned int vals[MAX_CLUSTERS] = { 0 };
 	bool seen[MAX_CLUSTERS];
+	bool any_nonzero = false;
 	int i, ret;
 
 	ret = parse_cpu_freq_pairs(val, vals, seen);
@@ -175,11 +190,24 @@ static int perf_min_set(const char *val, const struct kernel_param *kp)
 
 	mutex_lock(&boost_lock);
 	for (i = 0; i < MAX_CLUSTERS; i++) {
-		if (seen[i])
-			clusters[i].perf_min = vals[i];
+		if (seen[i]) {
+			unsigned int capped = vals[i];
+
+			if (clusters[i].perf_min_cap && capped > clusters[i].perf_min_cap)
+				capped = clusters[i].perf_min_cap;
+			clusters[i].perf_min = capped;
+		}
+		if (clusters[i].perf_min)
+			any_nonzero = true;
 	}
 	apply_all_locked();
 	mutex_unlock(&boost_lock);
+
+	if (any_nonzero)
+		mod_delayed_work(system_unbound_wq, &perf_min_stop_work,
+				 msecs_to_jiffies(PERF_MIN_TIMEOUT_MS));
+	else
+		cancel_delayed_work(&perf_min_stop_work);
 	return 0;
 }
 
@@ -434,6 +462,7 @@ static int __init msm_performance_init(void)
 	INIT_WORK(&input_start_work, input_boost_start_fn);
 	INIT_DELAYED_WORK(&input_stop_work, input_boost_stop_fn);
 	INIT_DELAYED_WORK(&slide_stop_work, slide_boost_stop_fn);
+	INIT_DELAYED_WORK(&perf_min_stop_work, perf_min_stop_fn);
 
 	for (i = 0; i < MAX_CLUSTERS; i++) {
 		struct cpufreq_policy *policy;
