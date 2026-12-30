@@ -280,8 +280,12 @@ static void oplus_apply_ofp_state_locked(bool commit_planes)
 			want_dim, READ_ONCE(oplus_fp_pressed),
 			ktime_us_delta(ktime_get(), t0));
 	} else if (!want_hbm && cur_hbm) {
-		if (desc->set_hbm)
-			desc->set_hbm(priv, false);
+		if (desc->set_hbm) {
+			int ret = desc->set_hbm(priv, false);
+
+			if (!ret && desc->set_seed)
+				desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
+		}
 		if (!want_dim && cur_dim) {
 			WRITE_ONCE(oplus_fod_dim_active, false);
 			oplus_commit_crtc();
@@ -503,7 +507,45 @@ static struct kobj_attribute oplus_attr_panel_pwr = __ATTR(panel_pwr, 0444, pane
 static struct kobj_attribute oplus_attr_esd_status = __ATTR(esd_status, 0444, esd_status_show, NULL);
 
 OPLUS_DISP_U32_ATTR(dimlayer_bl_en, oplus_dimlayer_bl_en);
-OPLUS_DISP_U32_ATTR(seed, oplus_seed_mode);
+static int oplus_display_apply_seed_mode(u32 val)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	void *priv = READ_ONCE(g_panel_priv);
+	int ret = 0;
+
+	WRITE_ONCE(oplus_seed_mode, val);
+	if (!desc || !desc->set_seed)
+		return 0;
+	mutex_lock(&oplus_ofp_ctrl_lock);
+	if ((!desc->is_prepared || desc->is_prepared(priv)) && !oplus_is_hbm_active())
+		ret = desc->set_seed(priv, val);
+	mutex_unlock(&oplus_ofp_ctrl_lock);
+	return ret;
+}
+
+static ssize_t seed_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_seed_mode));
+}
+
+static ssize_t seed_store(struct kobject *kobj, struct kobj_attribute *attr,
+			  const char *buf, size_t count)
+{
+	unsigned int val;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+	oplus_display_apply_seed_mode(val);
+	return count;
+}
+
+static struct kobj_attribute oplus_attr_seed = __ATTR(seed, 0664, seed_show, seed_store);
+
+u32 oplus_display_get_seed_mode(void)
+{
+	return READ_ONCE(oplus_seed_mode);
+}
+EXPORT_SYMBOL_GPL(oplus_display_get_seed_mode);
 OPLUS_DISP_U32_ATTR(aod_light_mode_set, oplus_aod_light_mode);
 OPLUS_DISP_U32_ATTR(shutdownflag, oplus_shutdownflag);
 
@@ -545,7 +587,7 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	switch (nr) {
 	case 0x03:
 		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
-		WRITE_ONCE(oplus_seed_mode, val); return 0;
+		oplus_display_apply_seed_mode(val); return 0;
 	case 0x04:
 		val = READ_ONCE(oplus_seed_mode);
 		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
