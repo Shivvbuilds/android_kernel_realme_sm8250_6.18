@@ -175,6 +175,8 @@ static unsigned int sysctl_numa_balancing_promote_rate_limit = 65536;
 #endif
 
 #ifdef CONFIG_SYSCTL
+static unsigned int sysctl_ui_big_core = 1;
+
 static const struct ctl_table sched_fair_sysctls[] = {
 	{
 		.procname       = "sched_child_runs_first",
@@ -182,6 +184,15 @@ static const struct ctl_table sched_fair_sysctls[] = {
 		.maxlen         = sizeof(unsigned int),
 		.mode           = 0644,
 		.proc_handler   = proc_dointvec,
+	},
+	{
+		.procname       = "ui_big_core",
+		.data           = &sysctl_ui_big_core,
+		.maxlen         = sizeof(unsigned int),
+		.mode           = 0644,
+		.proc_handler   = proc_dointvec_minmax,
+		.extra1         = SYSCTL_ZERO,
+		.extra2         = SYSCTL_ONE,
 	},
 #ifdef CONFIG_CFS_BANDWIDTH
 	{
@@ -9012,6 +9023,128 @@ unlock:
  *
  * Returns the target CPU number.
  */
+/*
+ * Steer UI/UX threads onto big cores (preferring A77 big over prime to avoid
+ * needless heat, overflowing to prime when big cores are busy) and steer
+ * low-priority GC/JIT threads onto LITTLE cores without uclamp or blind
+ * cpufreq boosting. Toggleable live via /proc/sys/kernel/ui_big_core.
+ */
+static int rmx_task_ui_class(struct task_struct *p)
+{
+	const char *comm = p->comm;
+
+	if ((p->flags & PF_KTHREAD) || !p->mm)
+		return 0;
+
+	if (!strcmp(comm, "surfaceflinger") ||
+	    !strcmp(comm, "RenderEngine") ||
+	    !strcmp(comm, "RenderThread") ||
+	    !strncmp(comm, "hwuiTask", 8) ||
+	    !strcmp(comm, "android.ui") ||
+	    !strncmp(comm, "android.anim", 12) ||
+	    !strcmp(comm, "android.display") ||
+	    !strcmp(comm, "UIThread") ||
+	    !strncmp(comm, "Choreographer", 13) ||
+	    !strncmp(comm, "FramePolicy", 11) ||
+	    !strcmp(comm, "SchedAssist") ||
+	    !strcmp(comm, "BindCore"))
+		return 1;
+
+	/* Android boosts focused app main UI threads to nice <= -2. */
+	if (p->pid == p->tgid && task_nice(p) <= -2)
+		return 1;
+
+	if (!strcmp(comm, "Jit thread pool") ||
+	    !strcmp(comm, "HeapTaskDaemon") ||
+	    !strcmp(comm, "FinalizerDaemon") ||
+	    !strcmp(comm, "FinalizerWatchd") ||
+	    !strcmp(comm, "ReferenceQueueD"))
+		return -1;
+
+	return 0;
+}
+
+static int rmx_ui_select_cpu(struct task_struct *p, int prev_cpu)
+{
+	int cls, c;
+	int best_big = -1, best_big_nr = INT_MAX;
+	int best_prime = -1, best_prime_nr = INT_MAX;
+	int best_little = -1, best_little_nr = INT_MAX;
+	unsigned long base_cap;
+
+#ifdef CONFIG_SYSCTL
+	if (!READ_ONCE(sysctl_ui_big_core))
+		return -1;
+#endif
+	if (num_active_cpus() < 4 || !sched_asym_cpucap_active())
+		return -1;
+
+	cls = rmx_task_ui_class(p);
+	if (!cls)
+		return -1;
+
+	base_cap = arch_scale_cpu_capacity(0);
+	if (cls > 0) {
+		/* Keep cache warmth if already on a lightly-loaded big/prime CPU. */
+		if (cpumask_test_cpu(prev_cpu, p->cpus_ptr) &&
+		    cpu_active(prev_cpu) &&
+		    arch_scale_cpu_capacity(prev_cpu) > base_cap &&
+		    (available_idle_cpu(prev_cpu) || cpu_rq(prev_cpu)->nr_running <= 1))
+			return prev_cpu;
+
+		for_each_cpu_and(c, p->cpus_ptr, cpu_active_mask) {
+			unsigned long cap = arch_scale_cpu_capacity(c);
+			int nr;
+
+			if (cap <= base_cap)
+				continue;
+
+			nr = available_idle_cpu(c) ? 0 : (int)cpu_rq(c)->nr_running;
+			if (cap < SCHED_CAPACITY_SCALE) {
+				if (nr < best_big_nr) {
+					best_big_nr = nr;
+					best_big = c;
+					if (nr == 0)
+						break;
+				}
+			} else if (nr < best_prime_nr) {
+				best_prime_nr = nr;
+				best_prime = c;
+			}
+		}
+
+		if (best_big >= 0 && best_big_nr <= 1)
+			return best_big;
+		if (best_prime >= 0 && best_prime_nr <= 1)
+			return best_prime;
+		if (best_big >= 0)
+			return best_big;
+		return best_prime;
+	}
+
+	/* Low-priority GC/JIT: keep off big/prime when LITTLE is allowed. */
+	if (cpumask_test_cpu(prev_cpu, p->cpus_ptr) &&
+	    cpu_active(prev_cpu) &&
+	    arch_scale_cpu_capacity(prev_cpu) <= base_cap)
+		return prev_cpu;
+
+	for_each_cpu_and(c, p->cpus_ptr, cpu_active_mask) {
+		int nr;
+
+		if (arch_scale_cpu_capacity(c) > base_cap)
+			continue;
+
+		nr = available_idle_cpu(c) ? 0 : (int)cpu_rq(c)->nr_running;
+		if (nr < best_little_nr) {
+			best_little_nr = nr;
+			best_little = c;
+			if (nr == 0)
+				break;
+		}
+	}
+	return best_little;
+}
+
 static int
 select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 {
@@ -9042,6 +9175,11 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
 		if ((wake_flags & WF_CURRENT_CPU) &&
 		    cpumask_test_cpu(cpu, p->cpus_ptr))
 			return cpu;
+
+		new_cpu = rmx_ui_select_cpu(p, prev_cpu);
+		if (new_cpu >= 0)
+			return new_cpu;
+		new_cpu = prev_cpu;
 
 		if (!is_rd_overutilized(this_rq()->rd)) {
 			new_cpu = find_energy_efficient_cpu(p, prev_cpu, sync);
